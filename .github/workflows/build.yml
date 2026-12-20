@@ -1,0 +1,81 @@
+name: Build CodeMacro.levipack
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install Android NDK and build tools
+        run: |
+          sdkmanager "platforms;android-28" "platforms;android-34" "build-tools;34.0.0" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Build classes.dex from the Java sources
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
+          mkdir -p build-java/classes build-java/dex
+          javac --release 8 -encoding UTF-8 -cp "$ANDROID_JAR" -d build-java/classes CodeMacroHost.java CodeMacroUI.java LuaHighlighter.java ScriptStore.java
+          "$SDK_ROOT/build-tools/34.0.0/d8" --lib "$ANDROID_JAR" --min-api 26 --output build-java/dex $(find build-java/classes -name '*.class')
+          ls -la build-java/dex
+
+      - name: Generate default config
+        run: |
+          cmake -S . -B build-config -G Ninja
+          cmake --build build-config --target levi_generate_config
+          ls -la build-config/generated-config
+
+      - name: Build Android package
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK="$SDK_ROOT/ndk/28.2.13676358"
+          cmake -S . -B build-arm64-v8a -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_STL=c++_shared \
+            -DLEVI_PACKAGE_CONFIG_DIR="$PWD/build-config/generated-config" \
+            -DCODE_MACRO_DEX="$PWD/build-java/dex/classes.dex"
+          cmake --build build-arm64-v8a --target levi_package
+
+      - name: Name the file CodeMacro.levipack
+        run: |
+          cp build-arm64-v8a/*.levipack CodeMacro.levipack
+          ls -la CodeMacro.levipack
+          unzip -l CodeMacro.levipack
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodeMacro
+          path: CodeMacro.levipack
+
+      - name: Publish release (only when you push a tag like v1.0.0)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: CodeMacro.levipack
