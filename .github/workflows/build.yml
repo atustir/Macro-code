@@ -39,7 +39,7 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
           mkdir -p build-java/classes build-java/dex
-          javac --release 8 -encoding UTF-8 -cp "$ANDROID_JAR" -d build-java/classes CodeMacroHost.java CodeMacroUI.java LuaHighlighter.java ScriptStore.java
+          javac --release 8 -encoding UTF-8 -cp "$ANDROID_JAR" -d build-java/classes CodeMacroHost.java CodeMacroUI.java GridOverlay.java LuaHighlighter.java ScriptStore.java
           "$SDK_ROOT/build-tools/34.0.0/d8" --lib "$ANDROID_JAR" --min-api 26 --output build-java/dex $(find build-java/classes -name '*.class')
           ls -la build-java/dex
 
