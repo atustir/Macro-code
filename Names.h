@@ -40,6 +40,26 @@ inline int parseKeyName(const std::string& text) {
   return 0;
 }
 
+inline bool charToKey(unsigned char c, int& code, int& meta) {
+  constexpr int kShift = 0x41;
+  meta = 0;
+  if (c >= 'a' && c <= 'z') { code = 29 + (c - 'a'); return true; }
+  if (c >= 'A' && c <= 'Z') { code = 29 + (c - 'A'); meta = kShift; return true; }
+  if (c >= '0' && c <= '9') { code = 7 + (c - '0'); return true; }
+  struct Sym { char ch; int code; int meta; };
+  static const Sym kSyms[] = {
+      {' ', 62, 0}, {'!', 8, kShift}, {'@', 9, kShift}, {'#', 10, kShift}, {'$', 11, kShift}, {'%', 12, kShift},
+      {'^', 13, kShift}, {'&', 14, kShift}, {'*', 15, kShift}, {'(', 16, kShift}, {')', 7, kShift},
+      {'`', 68, 0}, {'~', 68, kShift}, {'-', 69, 0}, {'_', 69, kShift}, {'=', 70, 0}, {'+', 70, kShift},
+      {'[', 71, 0}, {'{', 71, kShift}, {']', 72, 0}, {'}', 72, kShift}, {'\\', 73, 0}, {'|', 73, kShift},
+      {';', 74, 0}, {':', 74, kShift}, {'\'', 75, 0}, {'"', 75, kShift}, {',', 55, 0}, {'<', 55, kShift},
+      {'.', 56, 0}, {'>', 56, kShift}, {'/', 76, 0}, {'?', 76, kShift}, {'\n', 66, 0}};
+  for (const auto& s : kSyms) {
+    if (static_cast<unsigned char>(s.ch) == c) { code = s.code; meta = s.meta; return true; }
+  }
+  return false;
+}
+
 inline std::string encodeScriptName(const std::string& name) {
   static const char* hex = "0123456789ABCDEF";
   std::string out;

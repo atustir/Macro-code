@@ -141,6 +141,9 @@ void JNICALL nRun(JNIEnv* env, jclass, jstring name, jstring code) {
 }
 void JNICALL nStop(JNIEnv*, jclass) { if (gCbs.stop) gCbs.stop(); }
 void JNICALL nLog(JNIEnv* env, jclass, jstring line) { if (gCbs.log) gCbs.log("java: " + toStd(env, line)); }
+void JNICALL nInputBlock(JNIEnv*, jclass, jboolean on) { if (gCbs.inputBlock) gCbs.inputBlock(on != JNI_FALSE); }
+void JNICALL nGridState(JNIEnv*, jclass, jboolean on) { if (gCbs.gridState) gCbs.gridState(on != JNI_FALSE); }
+void JNICALL nScreenSize(JNIEnv*, jclass, jint w, jint h) { if (gCbs.screenSize) gCbs.screenSize(w, h); }
 
 template <class F>
 void withHost(const char* what, F&& fn) {
@@ -204,8 +207,11 @@ bool JavaBridge::init(JavaVM* vm, const std::string& modDir, const std::string& 
   JNINativeMethod methods[] = {
       {const_cast<char*>("nativeRun"), const_cast<char*>("(Ljava/lang/String;Ljava/lang/String;)V"), reinterpret_cast<void*>(&nRun)},
       {const_cast<char*>("nativeStop"), const_cast<char*>("()V"), reinterpret_cast<void*>(&nStop)},
-      {const_cast<char*>("nativeLog"), const_cast<char*>("(Ljava/lang/String;)V"), reinterpret_cast<void*>(&nLog)}};
-  if (env->RegisterNatives(gHost, methods, 3) != JNI_OK) { say("RegisterNatives failed: " + takeException(env)); return false; }
+      {const_cast<char*>("nativeLog"), const_cast<char*>("(Ljava/lang/String;)V"), reinterpret_cast<void*>(&nLog)},
+      {const_cast<char*>("nativeInputBlock"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&nInputBlock)},
+      {const_cast<char*>("nativeScreenSize"), const_cast<char*>("(II)V"), reinterpret_cast<void*>(&nScreenSize)},
+      {const_cast<char*>("nativeGridState"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&nGridState)}};
+  if (env->RegisterNatives(gHost, methods, 6) != JNI_OK) { say("RegisterNatives failed: " + takeException(env)); return false; }
 
   jmethodID init = env->GetStaticMethodID(gHost, "init", "(Ljava/lang/String;Ljava/lang/String;II)V");
   if (!init) { say("CodeMacroHost.init not found: " + takeException(env)); return false; }
@@ -256,6 +262,24 @@ void JavaBridge::toast(const std::string& message) {
     jstring s = env->NewStringUTF(message.c_str());
     env->CallStaticVoidMethod(c, m, s);
     env->DeleteLocalRef(s);
+  });
+}
+
+void JavaBridge::setGrid(bool on) {
+  withHost("setGrid", [&](JNIEnv* env, jclass c) {
+    if (jmethodID m = env->GetStaticMethodID(c, "setGrid", "(Z)V")) env->CallStaticVoidMethod(c, m, static_cast<jboolean>(on));
+  });
+}
+
+void JavaBridge::setGridStyle(int argb, int spacing, int alphaPct) {
+  withHost("setGridStyle", [&](JNIEnv* env, jclass c) {
+    if (jmethodID m = env->GetStaticMethodID(c, "setGridStyle", "(III)V")) env->CallStaticVoidMethod(c, m, argb, spacing, alphaPct);
+  });
+}
+
+void JavaBridge::mark(float x, float y) {
+  withHost("mark", [&](JNIEnv* env, jclass c) {
+    if (jmethodID m = env->GetStaticMethodID(c, "mark", "(FF)V")) env->CallStaticVoidMethod(c, m, x, y);
   });
 }
 

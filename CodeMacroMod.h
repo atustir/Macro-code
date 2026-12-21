@@ -29,6 +29,8 @@ public:
   void onSwapTick();
   void onConfigChanged(const std::string& key, const std::string& value);
   void onKeybind(const std::string& key, bool down);
+  std::string chatKey();
+  void setGrid(bool on);
 
 private:
   bool installInputHook();
@@ -37,6 +39,7 @@ private:
   void stopMacro();
   void markDirty();
   void flushConfig(bool force);
+  void pushGridStyle(const ModConfig& c);
 
   ll::mod::NativeMod& mSelf;
   pl::config::ConfigFile<ModConfig> mCfgFile{ModConfig{}, {}, {}};
@@ -44,7 +47,7 @@ private:
   Actuator mActuator;
   ScriptEngine mEngine;
 
-  std::atomic<bool> mDirty{false}, mEnabled{false}, mHookTried{false}, mHooked{false}, mJavaTried{false}, mCamTried{false};
+  std::atomic<bool> mDirty{false}, mGridOn{false}, mEnabled{false}, mHookTried{false}, mHooked{false}, mJavaTried{false}, mCamTried{false};
   std::atomic<long long> mLastSaveMs{0};
   std::atomic<int> mWidth{80}, mHeight{90};
   std::string mDiagFile;

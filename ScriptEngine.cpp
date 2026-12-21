@@ -47,6 +47,49 @@ function walkTo(x, z, opts)
   end
   forward(false)
 end
+local chatKeyName
+function setChatKey(k) chatKeyName = k end
+function chat(msg, openDelay, afterDelay)
+  msg = tostring(msg)
+  tap(chatKeyName or _chatKey())
+  wait(openDelay or 350)
+  typeText(msg)
+  wait(60)
+  tap("enter")
+  wait(afterDelay or 150)
+end
+function command(cmd)
+  cmd = tostring(cmd)
+  if cmd:sub(1, 1) ~= "/" then cmd = "/" .. cmd end
+  chat(cmd)
+end
+function dragTo(x1, y1, x2, y2, ms, button)
+  ms = ms or 300
+  local steps = math.max(2, math.floor(ms / 20))
+  pressAt(x1, y1, button)
+  wait(80)
+  for i = 1, steps do
+    moveTo(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps)
+    wait(ms / steps)
+  end
+  wait(80)
+  releasePointer()
+  wait(40)
+end
+function shiftClickAt(x, y)
+  sneak(true)
+  wait(80)
+  clickAt(x, y)
+  wait(80)
+  sneak(false)
+end
+function moveItem(x1, y1, x2, y2, pause)
+  pause = pause or 150
+  clickAt(x1, y1)
+  wait(pause)
+  clickAt(x2, y2)
+  wait(pause)
+end
 )LUA";
 
 double wrap180(double a) {
@@ -228,14 +271,44 @@ struct ScriptApi {
     if (!v.valid || v.ageMs > 1500) lua_pushnil(L); else lua_pushnumber(L, v.pitch);
     return 1;
   }
+  static void turnOpts(lua_State* L, int idx, double& delay, double& tol, double& timeout) {
+    delay = eng(L)->turnDelay();
+    tol = 0.5;
+    timeout = 3000;
+    if (lua_istable(L, idx)) {
+      auto num = [&](const char* k, double& out) {
+        lua_getfield(L, idx, k);
+        if (!lua_isnil(L, -1)) {
+          if (!lua_isnumber(L, -1)) luaL_error(L, "turn option '%s' must be a number", k);
+          out = lua_tonumber(L, -1);
+        }
+        lua_pop(L, 1);
+      };
+      num("delay", delay);
+      num("tolerance", tol);
+      num("timeout", timeout);
+    } else {
+      tol = luaL_optnumber(L, idx, 0.5);
+      timeout = luaL_optnumber(L, idx + 1, 3000);
+    }
+    if (!std::isfinite(delay) || delay < 0) delay = 0;
+    delay = std::min(delay, 60000.0);
+    if (!std::isfinite(tol)) tol = 0.5;
+    if (!std::isfinite(timeout)) timeout = 3000;
+  }
+  static int l_setTurnDelay(lua_State* L) {
+    const double d = lua_isnoneornil(L, 1) ? 0.0 : luaL_checknumber(L, 1);
+    eng(L)->setTurnDelay(std::isfinite(d) && d > 0 ? std::min(d, 60000.0) : 0.0);
+    return 0;
+  }
   static int l_turnTo(lua_State* L) {
     const double yaw = luaL_checknumber(L, 1);
     const CameraView v = eng(L)->camera();
     const double pitch = lua_isnoneornil(L, 2) ? (v.valid ? v.pitch : 0.0) : luaL_checknumber(L, 2);
-    const double tol = luaL_optnumber(L, 3, 0.5);
-    const double timeout = luaL_optnumber(L, 4, 3000);
+    double delay, tol, timeout;
+    turnOpts(L, 3, delay, tol, timeout);
     std::string why;
-    const bool ok = eng(L)->turnTo(yaw, pitch, std::max(0.05, tol), timeout, why);
+    const bool ok = eng(L)->turnTo(yaw, pitch, std::max(0.05, tol), timeout, delay, why);
     check(L);
     if (!ok && !why.empty() && why != "timeout") return luaL_error(L, "turnTo: %s", why.c_str());
     lua_pushboolean(L, ok);
@@ -243,18 +316,133 @@ struct ScriptApi {
   }
   static int l_lookAt(lua_State* L) {
     const double x = luaL_checknumber(L, 1), y = luaL_checknumber(L, 2), z = luaL_checknumber(L, 3);
-    const double tol = luaL_optnumber(L, 4, 0.5);
-    const double timeout = luaL_optnumber(L, 5, 3000);
+    double delay, tol, timeout;
+    turnOpts(L, 4, delay, tol, timeout);
     const CameraView v = eng(L)->camera();
     if (!v.valid) return luaL_error(L, "lookAt needs the position API, which is not available");
     const double dx = x - v.pos[0], dy = y - v.pos[1], dz = z - v.pos[2];
     const double yaw = std::atan2(-dx, dz) * 180.0 / M_PI;
     const double pitch = -std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * 180.0 / M_PI;
     std::string why;
-    const bool ok = eng(L)->turnTo(yaw, pitch, std::max(0.05, tol), timeout, why);
+    const bool ok = eng(L)->turnTo(yaw, pitch, std::max(0.05, tol), timeout, delay, why);
     check(L);
     if (!ok && !why.empty() && why != "timeout") return luaL_error(L, "lookAt: %s", why.c_str());
     lua_pushboolean(L, ok);
+    return 1;
+  }
+
+  static void settlePointer(lua_State* L, int maxMs) {
+    ScriptEngine* e = eng(L);
+    const auto t0 = std::chrono::steady_clock::now();
+    while (e->actuator().pendingPointer() > 0 && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(maxMs)) {
+      if (!e->sleepMs(6)) break;
+    }
+    check(L);
+  }
+  static float coord(lua_State* L, int i) {
+    const double v = luaL_checknumber(L, i);
+    if (!std::isfinite(v) || std::fabs(v) > 50000.0) luaL_error(L, "coordinate %d is out of range", i);
+    return static_cast<float>(v);
+  }
+  static void markAt(lua_State* L, float x, float y) {
+    ScriptEngine* e = eng(L);
+    if (e->mHooks.mark) e->mHooks.mark(x, y);
+  }
+  static int l_pressAt(lua_State* L) {
+    const float x = coord(L, 1), y = coord(L, 2);
+    const int b = button(L, 3);
+    eng(L)->actuator().pointerDown(x, y, b);
+    markAt(L, x, y);
+    settlePointer(L, 1500);
+    return 0;
+  }
+  static int l_moveTo(lua_State* L) {
+    const float x = coord(L, 1), y = coord(L, 2);
+    eng(L)->actuator().pointerMove(x, y);
+    settlePointer(L, 1500);
+    return 0;
+  }
+  static int l_releasePointer(lua_State* L) {
+    eng(L)->actuator().pointerUp();
+    settlePointer(L, 1500);
+    return 0;
+  }
+  static int l_clickAt(lua_State* L) {
+    const float x = coord(L, 1), y = coord(L, 2);
+    const int b = button(L, 3);
+    ScriptEngine* e = eng(L);
+    e->actuator().pointerDown(x, y, b);
+    markAt(L, x, y);
+    settlePointer(L, 1500);
+    if (!e->sleepMs(70)) e->actuator().pointerUp();
+    check(L);
+    e->actuator().pointerUp();
+    settlePointer(L, 1500);
+    if (!e->sleepMs(40)) luaL_error(L, "%s", kStopMsg);
+    return 0;
+  }
+  static int l_holdAt(lua_State* L) {
+    const float x = coord(L, 1), y = coord(L, 2);
+    const double ms = std::clamp(luaL_checknumber(L, 3), 0.0, 600000.0);
+    const int b = button(L, 4);
+    ScriptEngine* e = eng(L);
+    e->actuator().pointerDown(x, y, b);
+    markAt(L, x, y);
+    settlePointer(L, 1500);
+    const bool ok = e->sleepMs(ms);
+    e->actuator().pointerUp();
+    if (!ok) luaL_error(L, "%s", kStopMsg);
+    settlePointer(L, 1500);
+    return 0;
+  }
+  static int l_setPointer(lua_State* L) {
+    const char* m = luaL_checkstring(L, 1);
+    int v = -1;
+    if (!std::strcmp(m, "auto")) v = kPtrAuto;
+    else if (!std::strcmp(m, "touch")) v = kPtrTouch;
+    else if (!std::strcmp(m, "mouse")) v = kPtrMouse;
+    else return luaL_error(L, "setPointer: use \"auto\", \"touch\" or \"mouse\"");
+    eng(L)->actuator().setPointerOverride(v);
+    return 0;
+  }
+  static int l_screenSize(lua_State* L) {
+    int w = 0, h = 0;
+    if (!eng(L)->actuator().screen(w, h)) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_pushinteger(L, w);
+    lua_pushinteger(L, h);
+    return 2;
+  }
+  static int l_typeText(lua_State* L) {
+    size_t len = 0;
+    const char* s = luaL_checklstring(L, 1, &len);
+    if (len > 2000) return luaL_error(L, "typeText: text is too long (2000 characters at most)");
+    ScriptEngine* e = eng(L);
+    int skipped = 0, typed = 0;
+    for (size_t i = 0; i < len; ++i) {
+      const unsigned char c = static_cast<unsigned char>(s[i]);
+      int code = 0, meta = 0;
+      if (c >= 0x80 || !charToKey(c, code, meta)) { ++skipped; continue; }
+      e->actuator().typeKey(code, meta, c);
+      ++typed;
+    }
+    if (skipped) e->log("typeText: skipped " + std::to_string(skipped) + " byte(s) that are not plain English keyboard characters");
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto limit = std::chrono::milliseconds(2000 + 60 * typed);
+    while (e->actuator().pendingText() > 0 && std::chrono::steady_clock::now() - t0 < limit) {
+      if (!e->sleepMs(8)) break;
+    }
+    if (e->actuator().pendingText() > 0 && !e->stopRequested()) e->log("typeText: the game did not consume all typed keys in time");
+    check(L);
+    return 0;
+  }
+  static int l_chatKey(lua_State* L) {
+    ScriptEngine* e = eng(L);
+    std::string k = e->mHooks.chatKey ? e->mHooks.chatKey() : std::string();
+    if (k.empty()) k = "T";
+    lua_pushstring(L, k.c_str());
     return 1;
   }
 
@@ -270,9 +458,12 @@ struct ScriptApi {
         {"sneak", l_sneak}, {"sprint", l_sprint}, {"stopMoving", l_stopMoving}, {"releaseAll", l_releaseAll},
         {"key", l_key}, {"tap", l_tap}, {"attack", l_attack}, {"use", l_use}, {"click", l_click},
         {"selectSlot", l_selectSlot}, {"inventory", l_inventory}, {"drop", l_drop}, {"look", l_look},
-        {"turnTo", l_turnTo}, {"lookAt", l_lookAt}, {"getPos", l_getPos}, {"getYaw", l_getYaw},
+        {"turnTo", l_turnTo}, {"lookAt", l_lookAt}, {"setTurnDelay", l_setTurnDelay}, {"getPos", l_getPos}, {"getYaw", l_getYaw},
         {"getPitch", l_getPitch}, {"wait", l_wait}, {"waitTicks", l_waitTicks}, {"now", l_now},
-        {"isRunning", l_isRunning}, {"stop", l_stop}, {"print", l_print}, {"log", l_print}, {nullptr, nullptr}};
+        {"isRunning", l_isRunning}, {"stop", l_stop}, {"print", l_print}, {"log", l_print},
+        {"clickAt", l_clickAt}, {"holdAt", l_holdAt}, {"pressAt", l_pressAt}, {"moveTo", l_moveTo},
+        {"releasePointer", l_releasePointer}, {"setPointer", l_setPointer}, {"screenSize", l_screenSize},
+        {"typeText", l_typeText}, {"_chatKey", l_chatKey}, {nullptr, nullptr}};
     lua_pushglobaltable(L);
     luaL_setfuncs(L, fns, 0);
     lua_pop(L, 1);
@@ -312,81 +503,156 @@ bool ScriptEngine::sleepMs(double ms) {
   return !mStopReq.load();
 }
 
-bool ScriptEngine::turnTo(double yawT, double pitchT, double tol, double timeoutMs, std::string& why) {
+bool ScriptEngine::freshCamera(CameraView& out, double maxAgeMs, double waitMs) {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  while (!mStopReq.load()) {
+    out = camera();
+    if (out.valid && out.ageMs <= maxAgeMs) return true;
+    if (std::chrono::duration<double, std::milli>(clock::now() - t0).count() > waitMs) return false;
+    sleepMs(8);
+  }
+  return false;
+}
+
+bool ScriptEngine::calibrate(bool yawAxis, std::string& why) {
+  double probe = 4.0;
+  for (int level = 0; level < 6 && !mStopReq.load(); ++level, probe *= 4) {
+    CameraView a, b;
+    if (!freshCamera(a, 200, 1500)) { why = "the position API is not available"; return false; }
+    if (yawAxis) mAct.look(static_cast<float>(probe), 0); else mAct.look(0, static_cast<float>(probe));
+    sleepMs(160);
+    if (!freshCamera(b, 200, 1500)) { why = "the position API is not available"; return false; }
+    const double d = yawAxis ? wrap180(b.yaw - a.yaw) : (b.pitch - a.pitch);
+    if (std::fabs(d) > 0.02) {
+      (yawAxis ? mKx : mKy) = d / probe;
+      return true;
+    }
+  }
+  if (!mStopReq.load()) why = "the camera did not respond to look input";
+  return false;
+}
+
+bool ScriptEngine::turnTo(double yawT, double pitchT, double tol, double timeoutMs, double delayMs, std::string& why) {
   using clock = std::chrono::steady_clock;
   const auto t0 = clock::now();
   auto elapsed = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
   pitchT = std::clamp(pitchT, -89.9, 89.9);
-  int settled = 0;
-  double lastYaw = 0, lastPitch = 0, sentX = 0, sentY = 0;
-  bool haveLast = false;
-  while (!mStopReq.load()) {
+  timeoutMs = std::max(timeoutMs, delayMs + 1500.0);
+  CameraView v;
+  if (!freshCamera(v, 400, 1500)) {
+    if (!mStopReq.load()) why = "the position API is not available";
+    return false;
+  }
+  auto err = [&](const CameraView& c, double& ey, double& ep) {
+    ey = wrap180(yawT - c.yaw);
+    ep = pitchT - c.pitch;
+    return std::fabs(ey) <= tol && std::fabs(ep) <= tol;
+  };
+  double ey = 0, ep = 0;
+  if (err(v, ey, ep)) return true;
+  if (mKx == 0 && std::fabs(ey) > tol) {
+    if (!calibrate(true, why)) return false;
+    if (!freshCamera(v, 400, 1500)) { why = "the position API is not available"; return false; }
+  }
+  if (mKy == 0 && std::fabs(wrap180(pitchT - v.pitch)) > tol) {
+    if (!calibrate(false, why)) return false;
+    if (!freshCamera(v, 400, 1500)) { why = "the position API is not available"; return false; }
+  }
+  if (err(v, ey, ep)) return true;
+
+  auto msNow = [] { return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count(); };
+  auto settledCamera = [&](CameraView& out, double waitMs) {
+    const double start = msNow();
+    while (mAct.lookPending() && !mStopReq.load() && msNow() - start < 600) sleepMs(4);
+    const double since = msNow();
+    double lastFeed = -1;
+    CameraView last;
+    bool have = false;
+    while (!mStopReq.load() && msNow() - since < waitMs) {
+      const CameraView c = camera();
+      const double feed = msNow() - c.ageMs;
+      if (c.valid && feed > since + 1.0 && feed > lastFeed + 2.0) {
+        if (have && std::fabs(wrap180(c.yaw - last.yaw)) < 0.03 && std::fabs(c.pitch - last.pitch) < 0.03) {
+          out = c;
+          return true;
+        }
+        last = c;
+        lastFeed = feed;
+        have = true;
+      }
+      sleepMs(4);
+    }
+    if (have) out = last;
+    return have;
+  };
+  auto send = [&](double dyaw, double dpitch, double& sx, double& sy) {
+    sx = (std::fabs(dyaw) > tol * 0.5 && mKx != 0) ? dyaw / mKx : 0.0;
+    sy = (std::fabs(dpitch) > tol * 0.5 && mKy != 0) ? dpitch / mKy : 0.0;
+    if (sx != 0 || sy != 0) mAct.look(static_cast<float>(sx), static_cast<float>(sy));
+  };
+  auto learn = [&](const CameraView& before, const CameraView& after, double sx, double sy) {
+    const double dyaw = wrap180(after.yaw - before.yaw), dpitch = after.pitch - before.pitch;
+    if (std::fabs(sx) > 2.0 && std::fabs(dyaw) > 0.05) {
+      const double r = dyaw / sx;
+      if (mKx != 0 && r * mKx > 0 && std::fabs(r) > std::fabs(mKx) * 0.3 && std::fabs(r) < std::fabs(mKx) * 3) mKx = 0.5 * mKx + 0.5 * r;
+    }
+    if (std::fabs(sy) > 2.0 && std::fabs(dpitch) > 0.05) {
+      const double r = dpitch / sy;
+      if (mKy != 0 && r * mKy > 0 && std::fabs(r) > std::fabs(mKy) * 0.3 && std::fabs(r) < std::fabs(mKy) * 3) mKy = 0.5 * mKy + 0.5 * r;
+    }
+  };
+
+  CameraView before = v;
+  double sx = 0, sy = 0;
+  if (delayMs > 0) {
+    const double ey0 = ey, ep0 = ep;
+    const auto s0 = clock::now();
+    double done = 0;
+    while (!mStopReq.load()) {
+      const double f = std::min(1.0, std::chrono::duration<double, std::milli>(clock::now() - s0).count() / delayMs);
+      const double df = f - done;
+      if (df > 0) {
+        double a = 0, b = 0;
+        send(ey0 * df, ep0 * df, a, b);
+        sx += a;
+        sy += b;
+        done = f;
+      }
+      if (f >= 1.0) break;
+      sleepMs(8);
+    }
+  } else {
+    send(ey, ep, sx, sy);
+  }
+
+  int idle = 0;
+  for (int attempt = 0; attempt < 8 && !mStopReq.load(); ++attempt) {
+    CameraView now;
+    if (!settledCamera(now, 700)) {
+      if (elapsed() > timeoutMs) { why = "timeout"; return false; }
+      continue;
+    }
+    learn(before, now, sx, sy);
+    if ((std::fabs(sx) > 20.0 || std::fabs(sy) > 20.0) && std::fabs(wrap180(now.yaw - before.yaw)) < 0.05 && std::fabs(now.pitch - before.pitch) < 0.05) {
+      if (++idle >= 2) { why = "the camera did not respond to look input"; return false; }
+    } else {
+      idle = 0;
+    }
+    if (err(now, ey, ep)) return true;
     if (elapsed() > timeoutMs) { why = "timeout"; return false; }
-    const CameraView v = camera();
-    if (!v.valid || v.ageMs > 1500) {
-      if (elapsed() > 1500) { why = "the position API is not available"; return false; }
-      sleepMs(20);
-      continue;
-    }
-    if (haveLast) {
-      const double dyaw = wrap180(v.yaw - lastYaw), dpitch = v.pitch - lastPitch;
-      if (std::fabs(sentX) > 2.0 && std::fabs(dyaw) > 0.02) {
-        const double r = dyaw / sentX;
-        if (mKx == 0 || (r * mKx > 0 && std::fabs(r) > std::fabs(mKx) * 0.3 && std::fabs(r) < std::fabs(mKx) * 3)) mKx = mKx == 0 ? r : 0.5 * mKx + 0.5 * r;
-      }
-      if (std::fabs(sentY) > 2.0 && std::fabs(dpitch) > 0.02) {
-        const double r = dpitch / sentY;
-        if (mKy == 0 || (r * mKy > 0 && std::fabs(r) > std::fabs(mKy) * 0.3 && std::fabs(r) < std::fabs(mKy) * 3)) mKy = mKy == 0 ? r : 0.5 * mKy + 0.5 * r;
-      }
-    }
-    const double ey = wrap180(yawT - v.yaw), ep = pitchT - v.pitch;
-    if (std::fabs(ey) <= tol && std::fabs(ep) <= tol) {
-      if (++settled >= 3) return true;
-      haveLast = false;
-      sentX = sentY = 0;
-      sleepMs(30);
-      continue;
-    }
-    settled = 0;
-    lastYaw = v.yaw;
-    lastPitch = v.pitch;
-    haveLast = true;
-    sentX = sentY = 0;
     if (mKx == 0 && std::fabs(ey) > tol) {
-      double probe = 4.0;
-      bool responded = false;
-      for (int level = 0; level < 6 && !mStopReq.load(); ++level, probe *= 4) {
-        const CameraView a = camera();
-        mAct.look(static_cast<float>(probe), 0);
-        sleepMs(180);
-        const CameraView b = camera();
-        const double d = wrap180(b.yaw - a.yaw);
-        if (a.valid && b.valid && std::fabs(d) > 0.02) { mKx = d / probe; responded = true; break; }
-      }
-      if (!responded) { why = "the camera did not respond to look input"; return false; }
-      haveLast = false;
-      continue;
+      if (!calibrate(true, why)) return false;
+      if (!settledCamera(now, 700)) continue;
+      if (err(now, ey, ep)) return true;
     }
     if (mKy == 0 && std::fabs(ep) > tol) {
-      double probe = 4.0;
-      bool responded = false;
-      for (int level = 0; level < 6 && !mStopReq.load(); ++level, probe *= 4) {
-        const CameraView a = camera();
-        mAct.look(0, static_cast<float>(probe));
-        sleepMs(180);
-        const CameraView b = camera();
-        const double d = b.pitch - a.pitch;
-        if (a.valid && b.valid && std::fabs(d) > 0.02) { mKy = d / probe; responded = true; break; }
-      }
-      if (!responded) { why = "the camera did not respond to look input"; return false; }
-      haveLast = false;
-      continue;
+      if (!calibrate(false, why)) return false;
+      if (!settledCamera(now, 700)) continue;
+      if (err(now, ey, ep)) return true;
     }
-    const double gain = 0.7;
-    if (std::fabs(ey) > tol && mKx != 0) sentX = std::clamp(gain * ey / mKx, -45.0 / std::fabs(mKx), 45.0 / std::fabs(mKx));
-    if (std::fabs(ep) > tol && mKy != 0) sentY = std::clamp(gain * ep / mKy, -30.0 / std::fabs(mKy), 30.0 / std::fabs(mKy));
-    mAct.look(static_cast<float>(sentX), static_cast<float>(sentY));
-    sleepMs(90);
+    before = now;
+    send(ey, ep, sx, sy);
   }
   return false;
 }
@@ -438,6 +704,8 @@ void ScriptEngine::run(std::string name, std::string code) {
   std::string failure;
   bool stopped = false;
   mMem = 0;
+  mAct.setPointerOverride(-1);
+  mTurnDelay = 0.0;
   lua_State* L = lua_newstate(&ScriptApi::alloc, this);
   if (!L) {
     failure = "could not create the script engine";
@@ -468,6 +736,8 @@ void ScriptEngine::run(std::string name, std::string code) {
     }
     lua_close(L);
   }
+  mAct.setPointerOverride(-1);
+  mTurnDelay = 0.0;
   mAct.releaseAll();
   if (!failure.empty()) {
     log("macro error: " + failure);

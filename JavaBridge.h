@@ -10,6 +10,9 @@ struct JavaCallbacks {
   std::function<void(const std::string& name, const std::string& code)> run;
   std::function<void()> stop;
   std::function<void(const std::string& line)> log;
+  std::function<void(bool on)> inputBlock;
+  std::function<void(int w, int h)> screenSize;
+  std::function<void(bool on)> gridState;
 };
 
 class JavaBridge {
@@ -23,6 +26,9 @@ public:
   void setSize(int widthPct, int heightPct);
   void setStatus(const std::string& label, bool active);
   void toast(const std::string& message);
+  void setGrid(bool on);
+  void setGridStyle(int argb, int spacing, int alphaPct);
+  void mark(float x, float y);
   void shutdown();
 };
 

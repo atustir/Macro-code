@@ -7,9 +7,11 @@ import android.content.ContextWrapper;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import java.io.File;
@@ -27,6 +29,12 @@ public final class CodeMacroHost {
 
     static native void nativeLog(String line);
 
+    static native void nativeInputBlock(boolean on);
+
+    static native void nativeScreenSize(int w, int h);
+
+    static native void nativeGridState(boolean on);
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static ScriptStore store;
@@ -42,6 +50,28 @@ public final class CodeMacroHost {
     private static int tries;
     private static String statusLabel = "Idle";
     private static boolean statusActive;
+    private static GridOverlay grid;
+    private static Activity gridActivity;
+    private static boolean gridWanted;
+    private static int gridTries;
+    private static int gridColor = 0xFF3ED6A0;
+    private static int gridSpacing = 100;
+    private static int gridAlpha = 55;
+    private static boolean blockOn;
+    private static boolean captureReleased;
+    private static boolean captureErrLogged;
+    private static Activity sizeHookedFor;
+    private static int lastW;
+    private static int lastH;
+
+    private static final Runnable CAPTURE_TICK = new Runnable() {
+        @Override
+        public void run() {
+            if (!blockOn) return;
+            releaseCapture();
+            MAIN.postDelayed(this, 300);
+        }
+    };
 
     private CodeMacroHost() {
     }
@@ -135,10 +165,205 @@ public final class CodeMacroHost {
             @Override
             public void run() {
                 wantVisible = false;
+                gridWanted = false;
                 detach();
+                detachGrid();
+                syncBlock();
             }
         });
         if (store != null) store.flush();
+    }
+
+    public static void setGrid(final boolean on) {
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                if (on) {
+                    gridWanted = true;
+                    gridTries = 0;
+                    showGridNow();
+                } else {
+                    hideGridNow();
+                }
+            }
+        });
+    }
+
+    public static void setGridStyle(final int argb, final int spacing, final int alphaPct) {
+        gridColor = argb;
+        gridSpacing = spacing;
+        gridAlpha = alphaPct;
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                if (grid != null) grid.setStyle(gridColor, gridSpacing, gridAlpha);
+            }
+        });
+    }
+
+    public static void mark(final float x, final float y) {
+        MAIN.post(new Runnable() {
+            @Override
+            public void run() {
+                if (grid != null && grid.getVisibility() == View.VISIBLE) grid.mark(x, y);
+            }
+        });
+    }
+
+    static void gridClosedByUser() {
+        hideGridNow();
+        try {
+            nativeGridState(false);
+        } catch (Throwable t) {
+            log("grid state report failed", t);
+        }
+    }
+
+    static void reportSize(int w, int h) {
+        if (w <= 0 || h <= 0 || (w == lastW && h == lastH)) return;
+        lastW = w;
+        lastH = h;
+        try {
+            nativeScreenSize(w, h);
+        } catch (Throwable t) {
+            log("screen size report failed", t);
+        }
+    }
+
+    private static void hookSize(final Activity a) {
+        if (sizeHookedFor == a) return;
+        sizeHookedFor = a;
+        try {
+            final View content = a.findViewById(android.R.id.content);
+            if (content == null) return;
+            reportSize(content.getWidth(), content.getHeight());
+            content.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                    reportSize(r - l, b - t);
+                }
+            });
+        } catch (Throwable t) {
+            log("size hook failed", t);
+        }
+    }
+
+    private static void showGridNow() {
+        if (!gridWanted) return;
+        Activity a = findActivity();
+        if (a == null) {
+            gridTries++;
+            if (gridTries == 4) toast("Code Macro cannot find the game window yet");
+            if (gridTries < 60) {
+                MAIN.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        showGridNow();
+                    }
+                }, 700);
+            }
+            return;
+        }
+        try {
+            if (grid != null && gridActivity != a) detachGrid();
+            if (grid == null) {
+                grid = new GridOverlay(a);
+                grid.setStyle(gridColor, gridSpacing, gridAlpha);
+                a.addContentView(grid, new FrameLayout.LayoutParams(-1, -1));
+                gridActivity = a;
+                log("grid attached to " + a.getClass().getName());
+            }
+            hookSize(a);
+            grid.setVisibility(View.VISIBLE);
+            grid.bringToFront();
+            if (ui != null && wantVisible && ui.getVisibility() == View.VISIBLE) ui.bringToFront();
+        } catch (Throwable t) {
+            log("could not attach the grid", t);
+            toast("Code Macro could not show the grid, see CodeMacro_diagnostic.txt");
+            grid = null;
+            gridActivity = null;
+        }
+        syncBlock();
+    }
+
+    private static void hideGridNow() {
+        gridWanted = false;
+        if (grid != null) {
+            try {
+                grid.setVisibility(View.GONE);
+            } catch (Throwable t) {
+                log("grid hide failed", t);
+            }
+        }
+        syncBlock();
+    }
+
+    private static void detachGrid() {
+        if (grid == null) return;
+        try {
+            if (grid.getParent() instanceof ViewGroup) ((ViewGroup) grid.getParent()).removeView(grid);
+        } catch (Throwable t) {
+            log("grid detach failed", t);
+        }
+        grid = null;
+        gridActivity = null;
+    }
+
+    private static void syncBlock() {
+        final boolean editorShown = ui != null && wantVisible && ui.getVisibility() == View.VISIBLE;
+        final boolean gridShown = grid != null && gridWanted && grid.getVisibility() == View.VISIBLE;
+        final boolean block = editorShown || gridShown;
+        if (block == blockOn) return;
+        blockOn = block;
+        try {
+            nativeInputBlock(block);
+        } catch (Throwable t) {
+            log("input block report failed", t);
+        }
+        MAIN.removeCallbacks(CAPTURE_TICK);
+        if (block) {
+            releaseCapture();
+            MAIN.postDelayed(CAPTURE_TICK, 300);
+        } else {
+            restoreCapture();
+        }
+    }
+
+    private static Activity captureActivity() {
+        if (attachedTo != null) return attachedTo;
+        if (gridActivity != null) return gridActivity;
+        return resumed;
+    }
+
+    private static void releaseCapture() {
+        try {
+            Activity a = captureActivity();
+            if (a == null) return;
+            View d = a.getWindow().getDecorView();
+            if (d.hasPointerCapture()) {
+                d.releasePointerCapture();
+                if (!captureReleased) log("released the game's pointer capture so the mouse can reach the overlay");
+                captureReleased = true;
+            }
+        } catch (Throwable t) {
+            if (!captureErrLogged) {
+                captureErrLogged = true;
+                log("pointer capture release failed", t);
+            }
+        }
+    }
+
+    private static void restoreCapture() {
+        if (!captureReleased) return;
+        captureReleased = false;
+        try {
+            Activity a = captureActivity();
+            if (a == null) return;
+            a.getWindow().getDecorView().requestPointerCapture();
+            log("gave the pointer capture back to the game");
+        } catch (Throwable t) {
+            log("pointer capture restore failed", t);
+        }
     }
 
     private static void showNow() {
@@ -162,6 +387,7 @@ public final class CodeMacroHost {
         } catch (Throwable t) {
             log("hide failed", t);
         }
+        syncBlock();
     }
 
     private static void detach() {
@@ -174,6 +400,7 @@ public final class CodeMacroHost {
         }
         ui = null;
         attachedTo = null;
+        syncBlock();
     }
 
     private static void attachNow() {
@@ -211,6 +438,11 @@ public final class CodeMacroHost {
                 attachedTo = a;
                 log("overlay attached to " + a.getClass().getName());
             }
+            hookSize(a);
+            try {
+                ui.setPointerIcon(PointerIcon.getSystemIcon(a, PointerIcon.TYPE_ARROW));
+            } catch (Throwable ignored) {
+            }
             ui.setVisibility(View.VISIBLE);
             ui.bringToFront();
         } catch (Throwable t) {
@@ -219,6 +451,7 @@ public final class CodeMacroHost {
             ui = null;
             attachedTo = null;
         }
+        syncBlock();
     }
 
     private static final CodeMacroUI.Listener listener = new CodeMacroUI.Listener() {
@@ -307,6 +540,11 @@ public final class CodeMacroHost {
                 public void onActivityDestroyed(Activity activity) {
                     if (resumed == activity) resumed = null;
                     if (attachedTo == activity) detach();
+                    if (gridActivity == activity) {
+                        detachGrid();
+                        syncBlock();
+                    }
+                    if (sizeHookedFor == activity) sizeHookedFor = null;
                 }
             });
             lifecycleHooked = true;

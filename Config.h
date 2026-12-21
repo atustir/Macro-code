@@ -12,6 +12,11 @@ struct ModConfig {
   int uiWidth = 80;
   int uiHeight = 90;
   std::string runName;
+  std::string gridColor = "#3ED6A0";
+  int gridSize = 100;
+  int gridAlpha = 55;
+  int pointerType = 0;
+  std::string chatKey = "T";
 };
 
 nlohmann::json makeDefaultConfigJson();
@@ -32,6 +37,16 @@ template <> struct pl::config::Schema<cm::ModConfig> {
       return {.title = "Editor height (%)", .description = "Height of the code editor as a share of the screen (30-100)."};
     if (name == "runName")
       return {.title = "Saved macro to run", .description = "Name of a saved macro started by the Run key, without opening the editor."};
+    if (name == "gridColor")
+      return {.title = "Grid color", .description = "Color of the pixel grid, as #RRGGBB."};
+    if (name == "gridSize")
+      return {.title = "Grid spacing (px)", .description = "Distance between grid lines in screen pixels (20-400)."};
+    if (name == "gridAlpha")
+      return {.title = "Grid opacity (%)", .description = "How solid the grid lines are (5-100)."};
+    if (name == "pointerType")
+      return {.title = "Pixel click type", .description = "0 = automatic, 1 = touch, 2 = mouse."};
+    if (name == "chatKey")
+      return {.title = "Chat key", .description = "Key the chat() and command() macro functions press to open chat."};
     return {};
   }
 };

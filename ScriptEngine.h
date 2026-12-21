@@ -18,6 +18,8 @@ public:
   struct Hooks {
     std::function<void(const std::string& label, bool active)> status;
     std::function<void(const std::string& message)> toast;
+    std::function<void(float x, float y)> mark;
+    std::function<std::string()> chatKey;
   };
 
   ScriptEngine(Actuator& actuator, std::function<CameraView()> camera, Actuator::LogFn log);
@@ -34,7 +36,9 @@ public:
   Actuator& actuator() { return mAct; }
   CameraView camera() const { return mCamera ? mCamera() : CameraView{}; }
   void log(const std::string& s) { if (mLog) mLog(s); }
-  bool turnTo(double yaw, double pitch, double tolDeg, double timeoutMs, std::string& why);
+  bool turnTo(double yaw, double pitch, double tolDeg, double timeoutMs, double delayMs, std::string& why);
+  double turnDelay() const { return mTurnDelay.load(); }
+  void setTurnDelay(double ms) { mTurnDelay = ms; }
   void* allocate(void* ptr, size_t osize, size_t nsize);
 
 private:
@@ -53,6 +57,9 @@ private:
   std::mutex mDoneMx;
   std::condition_variable mDoneCv;
   double mKx = 0, mKy = 0;
+  std::atomic<double> mTurnDelay{0.0};
+  bool calibrate(bool yawAxis, std::string& why);
+  bool freshCamera(CameraView& out, double maxAgeMs, double waitMs);
   std::atomic<size_t> mMem{0};
   std::atomic<int> mPrints{0};
   std::thread::id mScriptThread;
