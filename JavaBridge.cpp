@@ -377,6 +377,16 @@ void JavaBridge::setGridStyle(int argb, int spacing, int alphaPct) {
  });
 }
 
+void JavaBridge::setLogo(bool on, const std::string& iconPath) {
+ withHost("setLogo", [&](JNIEnv* env, jclass c) {
+ jmethodID m = env->GetStaticMethodID(c, "setLogo", "(ZLjava/lang/String;)V");
+ if (!m) return;
+ jstring s = env->NewStringUTF(iconPath.c_str());
+ env->CallStaticVoidMethod(c, m, static_cast<jboolean>(on), s);
+ env->DeleteLocalRef(s);
+ });
+}
+
 void JavaBridge::mark(float x, float y) {
  withHost("mark", [&](JNIEnv* env, jclass c) {
  if (jmethodID m = env->GetStaticMethodID(c, "mark", "(FF)V")) env->CallStaticVoidMethod(c, m, x, y);
