@@ -111,18 +111,24 @@ std::size_t Actuator::pendingText() {
 
 void Actuator::pointerMove(float x, float y) {
   std::lock_guard<std::mutex> g(mMx);
+  if (mWantPtr.pointer) { mWantPtr.x = x; mWantPtr.y = y; }
   if (mPtrQ.size() < 512) mPtrQ.push_back({PtrStep::Move, x, y, 0});
 }
 
 void Actuator::pointerDown(float x, float y, int button) {
   std::lock_guard<std::mutex> g(mMx);
   if (mPtrQ.size() > 510) return;
+  mWantPtr.pointer = true;
+  mWantPtr.x = x;
+  mWantPtr.y = y;
+  mWantPtr.pointerButton = button;
   mPtrQ.push_back({PtrStep::Move, x, y, 0});
   mPtrQ.push_back({PtrStep::Down, x, y, button});
 }
 
 void Actuator::pointerUp() {
   std::lock_guard<std::mutex> g(mMx);
+  mWantPtr.pointer = false;
   if (mPtrQ.size() < 512) mPtrQ.push_back({PtrStep::Up, 0, 0, 0});
 }
 
@@ -131,8 +137,33 @@ std::size_t Actuator::pendingPointer() {
   return mPtrQ.size();
 }
 
+Actuator::Held Actuator::suspend() {
+  Held h;
+  {
+    std::lock_guard<std::mutex> g(mMx);
+    h = mWantPtr;
+    h.keys = mWantKeys;
+    h.buttons = mWantBtn;
+    mWantKeys.clear();
+    mWantBtn = 0;
+    mLookX = mLookY = 0;
+  }
+  if (h.pointer) pointerUp();
+  return h;
+}
+
+void Actuator::resume(const Held& h) {
+  {
+    std::lock_guard<std::mutex> g(mMx);
+    mWantKeys = h.keys;
+    mWantBtn = h.buttons;
+  }
+  if (h.pointer) pointerDown(h.x, h.y, h.pointerButton);
+}
+
 void Actuator::releaseAll() {
   std::lock_guard<std::mutex> g(mMx);
+  mWantPtr = Held();
   mWantKeys.clear();
   mWantBtn = 0;
   mLookX = mLookY = 0;

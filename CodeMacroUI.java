@@ -39,6 +39,7 @@ public final class CodeMacroUI extends LinearLayout {
         void onSave(String name, String code);
         void onRun(String name, String code);
         void onStop();
+        void onPause(boolean pause);
         void onDelete(String name);
         void onClose();
         void onEdited(String name, String code, String openName);
@@ -92,11 +93,12 @@ public final class CodeMacroUI extends LinearLayout {
         static final int STOP = 3;
         static final int MORE = 4;
         static final int SEARCH = 5;
+        static final int PAUSE = 6;
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final RectF rect = new RectF();
-        private final int type;
+        private int type;
 
         Glyph(Context ctx, int type, int color) {
             super(ctx);
@@ -104,6 +106,12 @@ public final class CodeMacroUI extends LinearLayout {
             paint.setColor(color);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        void set(int type, int color) {
+            this.type = type;
+            paint.setColor(color);
+            invalidate();
         }
 
         @Override
@@ -123,6 +131,12 @@ public final class CodeMacroUI extends LinearLayout {
                 paint.setStyle(Paint.Style.FILL);
                 rect.set(cx - 5f * u, cy - 5f * u, cx + 5f * u, cy + 5f * u);
                 c.drawRoundRect(rect, 2f * u, 2f * u, paint);
+            } else if (type == PAUSE) {
+                paint.setStyle(Paint.Style.FILL);
+                rect.set(cx - 5f * u, cy - 6f * u, cx - 1.5f * u, cy + 6f * u);
+                c.drawRoundRect(rect, u, u, paint);
+                rect.set(cx + 1.5f * u, cy - 6f * u, cx + 5f * u, cy + 6f * u);
+                c.drawRoundRect(rect, u, u, paint);
             } else if (type == MORE) {
                 paint.setStyle(Paint.Style.FILL);
                 c.drawCircle(cx, cy - 6f * u, 1.9f * u, paint);
@@ -170,6 +184,10 @@ public final class CodeMacroUI extends LinearLayout {
     private String openName;
     private String statusLabel = "Idle";
     private boolean statusActive;
+    private static final int IDLE = 0, RUNNING = 1, PAUSED = 2;
+    private int runState = IDLE;
+    private FrameLayout runButton, pauseButton;
+    private Glyph runGlyph, pauseGlyph;
     private final LinearLayout tabList;
     private final LinearLayout tabEdit;
     private final View statusDot;
@@ -286,28 +304,39 @@ public final class CodeMacroUI extends LinearLayout {
         save.setOnClickListener(v -> saveCurrent());
         feedback(save);
 
-        FrameLayout stop = new FrameLayout(ctx);
-        stop.setBackground(circle(CARD_ON, OUTLINE));
+        pauseButton = new FrameLayout(ctx);
         FrameLayout.LayoutParams sg = new FrameLayout.LayoutParams(dp(24), dp(24));
         sg.gravity = Gravity.CENTER;
-        stop.addView(new Glyph(ctx, Glyph.STOP, RED), sg);
-        stop.setOnClickListener(v -> {
-            setStatus("Idle", false);
-            if (listener != null) listener.onStop();
+        pauseGlyph = new Glyph(ctx, Glyph.PAUSE, TEXT);
+        pauseButton.addView(pauseGlyph, sg);
+        pauseButton.setOnClickListener(v -> {
+            if (runState == IDLE) return;
+            boolean pause = runState == RUNNING;
+            setStatus(pause ? "Paused" : "Running", true);
+            if (listener != null) listener.onPause(pause);
         });
-        feedback(stop);
+        feedback(pauseButton);
 
-        FrameLayout run = new FrameLayout(ctx);
-        run.setBackground(circle(GREEN, 0));
+        runButton = new FrameLayout(ctx);
         FrameLayout.LayoutParams rg = new FrameLayout.LayoutParams(dp(28), dp(28));
         rg.gravity = Gravity.CENTER;
-        run.addView(new Glyph(ctx, Glyph.PLAY, ON_GREEN), rg);
-        run.setOnClickListener(v -> {
-            setStatus("Running", true);
-            commitDraft();
-            if (listener != null) listener.onRun(currentName(), getCode());
+        runGlyph = new Glyph(ctx, Glyph.PLAY, ON_GREEN);
+        runButton.addView(runGlyph, rg);
+        runButton.setOnClickListener(v -> {
+            if (runState == RUNNING) {
+                setStatus("Idle", false);
+                if (listener != null) listener.onStop();
+            } else if (runState == PAUSED) {
+                setStatus("Running", true);
+                if (listener != null) listener.onPause(false);
+            } else {
+                setStatus("Running", true);
+                commitDraft();
+                if (listener != null) listener.onRun(currentName(), getCode());
+            }
         });
-        feedback(run);
+        feedback(runButton);
+        updateControls();
 
         LinearLayout actions = new LinearLayout(ctx);
         actions.setOrientation(HORIZONTAL);
@@ -315,10 +344,10 @@ public final class CodeMacroUI extends LinearLayout {
         actions.addView(save, new LayoutParams(dp(100), dp(48)));
         LayoutParams stopP = new LayoutParams(dp(48), dp(48));
         stopP.leftMargin = dp(10);
-        actions.addView(stop, stopP);
+        actions.addView(pauseButton, stopP);
         LayoutParams runP = new LayoutParams(dp(58), dp(58));
         runP.leftMargin = dp(10);
-        actions.addView(run, runP);
+        actions.addView(runButton, runP);
         actionGroup = actions;
 
         LinearLayout bar = new LinearLayout(ctx);
@@ -558,6 +587,21 @@ public final class CodeMacroUI extends LinearLayout {
         statusText.setText(label);
         statusText.setTextColor(active ? GREEN : DIM);
         statusDot.setBackground(circle(active ? GREEN : MUTED, 0));
+        if ("Running".equals(label)) runState = RUNNING;
+        else if ("Paused".equals(label)) runState = PAUSED;
+        else if (!"Saved".equals(label)) runState = IDLE;
+        updateControls();
+    }
+
+    private void updateControls() {
+        if (runButton == null) return;
+        boolean running = runState == RUNNING;
+        boolean paused = runState == PAUSED;
+        runGlyph.set(running ? Glyph.STOP : Glyph.PLAY, ON_GREEN);
+        runButton.setBackground(circle(running ? RED : GREEN, 0));
+        pauseGlyph.set(Glyph.PAUSE, paused ? ON_GREEN : TEXT);
+        pauseButton.setBackground(circle(paused ? GREEN : CARD_ON, OUTLINE));
+        pauseGlyph.setAlpha(runState == IDLE ? 0.35f : 1f);
     }
 
     public void setScripts(List<Script> list) {

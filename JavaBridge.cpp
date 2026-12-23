@@ -168,6 +168,7 @@ void JNICALL nRun(JNIEnv* env, jclass, jstring name, jstring code) {
  if (gCbs.run) gCbs.run(toStd(env, name), toStd(env, code));
 }
 void JNICALL nStop(JNIEnv*, jclass) { if (gCbs.stop) gCbs.stop(); }
+void JNICALL nPause(JNIEnv*, jclass, jboolean on) { if (gCbs.pause) gCbs.pause(on == JNI_TRUE); }
 void JNICALL nLog(JNIEnv* env, jclass, jstring line) { if (gCbs.log) gCbs.log("java: " + toStd(env, line)); }
 void JNICALL nInputBlock(JNIEnv*, jclass, jboolean on) { if (gCbs.inputBlock) gCbs.inputBlock(on != JNI_FALSE); }
 void JNICALL nGridState(JNIEnv*, jclass, jboolean on) { if (gCbs.gridState) gCbs.gridState(on != JNI_FALSE); }
@@ -214,6 +215,7 @@ bool registerAll(JNIEnv* env, jclass cls) {
  const Nat table[] = {
  {"nativeRun", "(Ljava/lang/String;Ljava/lang/String;)V", reinterpret_cast<void*>(&nRun)},
  {"nativeStop", "()V", reinterpret_cast<void*>(&nStop)},
+ {"nativePause", "(Z)V", reinterpret_cast<void*>(&nPause)},
  {"nativeLog", "(Ljava/lang/String;)V", reinterpret_cast<void*>(&nLog)},
  {"nativeInputBlock", "(Z)V", reinterpret_cast<void*>(&nInputBlock)},
  {"nativeScreenSize", "(II)V", reinterpret_cast<void*>(&nScreenSize)},

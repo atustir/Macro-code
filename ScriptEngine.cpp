@@ -14,6 +14,8 @@
 
 namespace cm {
 
+void registerBlockApi(lua_State* L);
+
 namespace {
 
 constexpr const char* kStopMsg = "__cm_stopped__";
@@ -99,12 +101,17 @@ double wrap180(double a) {
   return a;
 }
 
+double steadyMs() {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 }  // namespace
 
 struct ScriptApi {
   static ScriptEngine* eng(lua_State* L) { return *static_cast<ScriptEngine**>(lua_getextraspace(L)); }
 
   static void check(lua_State* L) {
+    eng(L)->pausePoint();
     if (eng(L)->stopRequested()) luaL_error(L, "%s", kStopMsg);
   }
 
@@ -206,9 +213,8 @@ struct ScriptApi {
     return 0;
   }
   static int l_now(lua_State* L) {
-    using namespace std::chrono;
-    static const auto t0 = steady_clock::now();
-    lua_pushnumber(L, duration<double, std::milli>(steady_clock::now() - t0).count());
+    static const double t0 = steadyMs();
+    lua_pushnumber(L, eng(L)->activeMs() - t0);
     return 1;
   }
   static int l_isRunning(lua_State* L) {
@@ -495,21 +501,72 @@ ScriptEngine::~ScriptEngine() { stop(); }
 
 void ScriptEngine::setHooks(Hooks h) { mHooks = std::move(h); }
 
+double ScriptEngine::activeMs() {
+  std::lock_guard<std::mutex> g(mTimeMx);
+  const double now = steadyMs();
+  return now - mPausedMs - (mPauseStartMs >= 0 ? now - mPauseStartMs : 0.0);
+}
+
+void ScriptEngine::setPaused(bool on) {
+  {
+    std::lock_guard<std::mutex> sl(mSleepMx);
+    std::lock_guard<std::mutex> g(mTimeMx);
+    if (mPauseReq.load() == on) return;
+    if (on) {
+      mPauseStartMs = steadyMs();
+      ++mPauseCount;
+    } else {
+      mPausedMs += steadyMs() - mPauseStartMs;
+      mPauseStartMs = -1;
+    }
+    mPauseReq = on;
+  }
+  mSleepCv.notify_all();
+}
+
+void ScriptEngine::pause(bool on) {
+  std::lock_guard<std::mutex> g(mStatusMx);
+  if (mEnded || mStopReq.load()) {
+    if (mHooks.status) mHooks.status("Idle", false);
+    return;
+  }
+  setPaused(on);
+  log(on ? "macro paused" : "macro resumed");
+  if (mHooks.status) mHooks.status(on ? "Paused" : "Running", true);
+}
+
+// Script thread only: lets go of held inputs while paused and presses them again on resume.
+void ScriptEngine::pausePoint() {
+  if (!mPauseReq.load() || mStopReq.load()) return;
+  const Actuator::Held held = mAct.suspend();
+  {
+    std::unique_lock<std::mutex> lk(mSleepMx);
+    mSleepCv.wait(lk, [&] { return !mPauseReq.load() || mStopReq.load(); });
+  }
+  if (!mStopReq.load()) mAct.resume(held);
+}
+
 bool ScriptEngine::sleepMs(double ms) {
-  if (ms < 0) ms = 0;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(ms));
-  std::unique_lock<std::mutex> lk(mSleepMx);
-  mSleepCv.wait_until(lk, deadline, [&] { return mStopReq.load(); });
+  double left = ms < 0 ? 0 : ms;
+  while (!mStopReq.load()) {
+    pausePoint();
+    const double t0 = activeMs();
+    {
+      std::unique_lock<std::mutex> lk(mSleepMx);
+      mSleepCv.wait_for(lk, std::chrono::duration<double, std::milli>(left), [&] { return mStopReq.load() || mPauseReq.load(); });
+    }
+    left -= activeMs() - t0;
+    if (!mPauseReq.load() && left <= 0) break;
+  }
   return !mStopReq.load();
 }
 
 bool ScriptEngine::freshCamera(CameraView& out, double maxAgeMs, double waitMs) {
-  using clock = std::chrono::steady_clock;
-  const auto t0 = clock::now();
+  const double t0 = activeMs();
   while (!mStopReq.load()) {
     out = camera();
     if (out.valid && out.ageMs <= maxAgeMs) return true;
-    if (std::chrono::duration<double, std::milli>(clock::now() - t0).count() > waitMs) return false;
+    if (activeMs() - t0 > waitMs) return false;
     sleepMs(8);
   }
   return false;
@@ -520,9 +577,11 @@ bool ScriptEngine::calibrate(bool yawAxis, std::string& why) {
   for (int level = 0; level < 6 && !mStopReq.load(); ++level, probe *= 4) {
     CameraView a, b;
     if (!freshCamera(a, 200, 1500)) { why = "the position API is not available"; return false; }
+    const unsigned pauses = mPauseCount.load();
     if (yawAxis) mAct.look(static_cast<float>(probe), 0); else mAct.look(0, static_cast<float>(probe));
     sleepMs(160);
     if (!freshCamera(b, 200, 1500)) { why = "the position API is not available"; return false; }
+    if (pauses != mPauseCount.load()) { --level; probe /= 4; continue; }
     const double d = yawAxis ? wrap180(b.yaw - a.yaw) : (b.pitch - a.pitch);
     if (std::fabs(d) > 0.02) {
       (yawAxis ? mKx : mKy) = d / probe;
@@ -534,9 +593,8 @@ bool ScriptEngine::calibrate(bool yawAxis, std::string& why) {
 }
 
 bool ScriptEngine::turnTo(double yawT, double pitchT, double tol, double timeoutMs, double delayMs, std::string& why) {
-  using clock = std::chrono::steady_clock;
-  const auto t0 = clock::now();
-  auto elapsed = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
+  const double t0 = activeMs();
+  auto elapsed = [&] { return activeMs() - t0; };
   pitchT = std::clamp(pitchT, -89.9, 89.9);
   timeoutMs = std::max(timeoutMs, delayMs + 1500.0);
   CameraView v;
@@ -561,7 +619,7 @@ bool ScriptEngine::turnTo(double yawT, double pitchT, double tol, double timeout
   }
   if (err(v, ey, ep)) return true;
 
-  auto msNow = [] { return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count(); };
+  auto msNow = [this] { return activeMs(); };
   auto settledCamera = [&](CameraView& out, double waitMs) {
     const double start = msNow();
     while (mAct.lookPending() && !mStopReq.load() && msNow() - start < 600) sleepMs(4);
@@ -607,10 +665,10 @@ bool ScriptEngine::turnTo(double yawT, double pitchT, double tol, double timeout
   double sx = 0, sy = 0;
   if (delayMs > 0) {
     const double ey0 = ey, ep0 = ep;
-    const auto s0 = clock::now();
+    const double s0 = activeMs();
     double done = 0;
     while (!mStopReq.load()) {
-      const double f = std::min(1.0, std::chrono::duration<double, std::milli>(clock::now() - s0).count() / delayMs);
+      const double f = std::min(1.0, (activeMs() - s0) / delayMs);
       const double df = f - done;
       if (df > 0) {
         double a = 0, b = 0;
@@ -667,6 +725,7 @@ void ScriptEngine::joinLocked() {
 void ScriptEngine::stop() {
   std::lock_guard<std::mutex> g(mMx);
   mStopReq = true;
+  setPaused(false);
   { std::lock_guard<std::mutex> sl(mSleepMx); }
   mSleepCv.notify_all();
   if (mThread.get_id() == std::this_thread::get_id() || !mThread.joinable()) return;
@@ -685,6 +744,11 @@ bool ScriptEngine::start(const std::string& name, const std::string& code) {
     return false;
   }
   joinLocked();
+  setPaused(false);
+  {
+    std::lock_guard<std::mutex> sg(mStatusMx);
+    mEnded = false;
+  }
   mStopReq = false;
   mRunning = true;
   mPrints = 0;
@@ -699,7 +763,10 @@ bool ScriptEngine::waitFinished(int timeoutMs) {
 
 void ScriptEngine::run(std::string name, std::string code) {
   mScriptThread = std::this_thread::get_id();
-  if (mHooks.status) mHooks.status("Running", true);
+  {
+    std::lock_guard<std::mutex> sg(mStatusMx);
+    if (mHooks.status) mHooks.status(mPauseReq.load() ? "Paused" : "Running", true);
+  }
   log("macro '" + name + "' started (" + std::to_string(code.size()) + " bytes)");
   std::string failure;
   bool stopped = false;
@@ -723,6 +790,7 @@ void ScriptEngine::run(std::string name, std::string code) {
       lua_setglobal(L, n);
     }
     ScriptApi::registerAll(L);
+    registerBlockApi(L);
     lua_sethook(L, &ScriptApi::hook, LUA_MASKCOUNT, 2000);
     int rc = luaL_loadbuffer(L, kPrelude, std::strlen(kPrelude), "=prelude");
     if (rc == LUA_OK) rc = lua_pcall(L, 0, 0, 0);
@@ -739,6 +807,8 @@ void ScriptEngine::run(std::string name, std::string code) {
   mAct.setPointerOverride(-1);
   mTurnDelay = 0.0;
   mAct.releaseAll();
+  std::unique_lock<std::mutex> sg(mStatusMx);
+  mEnded = true;
   if (!failure.empty()) {
     log("macro error: " + failure);
     if (mHooks.toast) mHooks.toast("Macro error: " + failure);
@@ -747,6 +817,7 @@ void ScriptEngine::run(std::string name, std::string code) {
     log(std::string("macro ") + (stopped || mStopReq.load() ? "stopped" : "finished"));
     if (mHooks.status) mHooks.status("Idle", false);
   }
+  sg.unlock();
   {
     std::lock_guard<std::mutex> lk(mDoneMx);
     mRunning = false;

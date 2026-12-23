@@ -28,6 +28,10 @@ public:
   void setHooks(Hooks h);
   bool start(const std::string& name, const std::string& code);
   void stop();
+  void pause(bool on);
+  bool pauseRequested() const { return mPauseReq.load(); }
+  void pausePoint();
+  double activeMs();
   bool running() const { return mRunning.load(); }
   bool waitFinished(int timeoutMs);
 
@@ -53,6 +57,12 @@ private:
   std::thread mThread;
   std::atomic<bool> mStopReq{false}, mRunning{false};
   std::mutex mSleepMx;
+  std::atomic<bool> mPauseReq{false};
+  std::atomic<unsigned> mPauseCount{0};
+  std::mutex mTimeMx, mStatusMx;
+  double mPausedMs = 0, mPauseStartMs = -1;
+  bool mEnded = true;
+  void setPaused(bool on);
   std::condition_variable mSleepCv;
   std::mutex mDoneMx;
   std::condition_variable mDoneCv;

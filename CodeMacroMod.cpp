@@ -18,6 +18,7 @@
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
 
+#include "BlockActions.h"
 #include "CameraTap.h"
 #include "JavaBridge.h"
 #include "Names.h"
@@ -237,6 +238,7 @@ void CodeMacroMod::flushConfig(bool force) {
 }
 
 void CodeMacroMod::onSwapTick() {
+ BlockActions::get().onFrame();
  if (mDirty.load()) flushConfig(false);
 }
 
@@ -277,6 +279,7 @@ void CodeMacroMod::startJava() {
  if (!mEngine.start(name, code)) { jb.toast("Could not start the macro, the previous one is still stopping"); jb.setStatus("Idle", false); }
  };
  cbs.stop = [this] { mEngine.stop(); };
+  cbs.pause = [this](bool on) { mEngine.pause(on); };
  cbs.log = [this](const std::string& s) { log(s); };
  cbs.inputBlock = [this](bool on) { mActuator.setBlock(on); };
  cbs.screenSize = [this](int w, int h) { mActuator.setScreen(w, h); };
@@ -422,6 +425,7 @@ bool CodeMacroMod::load() {
  const bool cam = CameraTap::get().install([this](const std::string& s) { log(s); });
  log(std::string("camera tap ") + (cam ? "installed" : "NOT installed - getPos/getYaw/turnTo/lookAt need it"));
  }
+ BlockActions::get().initDefault([this](const std::string& s) { log(s); });
  startJava();
  return true;
 }

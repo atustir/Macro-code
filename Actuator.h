@@ -28,6 +28,9 @@ public:
   void tapButton(int bit);
   void look(float dx, float dy);
   bool lookPending();
+  struct Held { std::set<int> keys; int buttons = 0; bool pointer = false; float x = 0, y = 0; int pointerButton = 0; };
+  Held suspend();
+  void resume(const Held& h);
   void releaseAll();
   bool busy();
   std::size_t pendingTaps();
@@ -92,6 +95,7 @@ private:
   int mWantBtn = 0, mDownBtn = 0, mTapDownBtn = 0;
   float mLookX = 0, mLookY = 0;
 
+  Held mWantPtr;
   bool mPtrDown = false, mPtrActiveMouse = false;
   int mPtrBtn = 0, mPtrId = 0;
   float mPtrX = 0, mPtrY = 0;

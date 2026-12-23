@@ -33,6 +33,8 @@ using MatrixTopFn = float* (*)(void*);
 SetupCameraFn gOrig = nullptr;
 MatrixTopFn gMatrixTop = nullptr;
 std::size_t gPointA = 0;
+std::size_t gOwnerOff = 0;
+std::atomic<std::uintptr_t> gClient{0};
 std::atomic<bool> gInstalled{false};
 CameraTap::LogFn gLog;
 
@@ -54,7 +56,7 @@ bool safeRead(const void* address, void* out, std::size_t size) {
   return got == static_cast<long>(size);
 }
 
-bool detectPointA(std::uintptr_t fn, std::size_t& pointA) {
+bool detectPointA(std::uintptr_t fn, std::size_t& pointA, std::size_t& ownerOff) {
   const auto* code = reinterpret_cast<const std::uint32_t*>(fn);
   std::size_t owner = 0;
   for (std::size_t i = 0; i < 0x700 / 4; ++i) {
@@ -66,6 +68,7 @@ bool detectPointA(std::uintptr_t fn, std::size_t& pointA) {
   }
   if (!owner) return false;
   pointA = kPointABase + (owner - kOwnerBase);
+  ownerOff = owner;
   return true;
 }
 
@@ -73,6 +76,10 @@ void detour(void* camera, void* context, float extra) {
   if (gOrig) gOrig(camera, context, extra);
   try {
     if (!camera || !context || !gMatrixTop || !gPointA) return;
+    if (gOwnerOff) {
+      std::uintptr_t owner = 0;
+      if (safeRead(static_cast<const unsigned char*>(camera) + gOwnerOff, &owner, sizeof(owner))) gClient.store(owner);
+    }
     float* matrix = gMatrixTop(context);
     float m[16], pos[3];
     if (!matrix || !safeRead(matrix, m, sizeof(m))) return;
@@ -98,6 +105,8 @@ CameraTap& CameraTap::get() {
 }
 
 bool CameraTap::installed() const { return gInstalled.load(); }
+
+std::uintptr_t CameraTap::clientInstance() const { return gClient.load(); }
 
 void CameraTap::feedMatrix(const float* m, const float* pos, double nowMs) {
   for (int i = 0; i < 12; ++i) if (!std::isfinite(m[i])) return;
@@ -137,14 +146,15 @@ bool CameraTap::install(const LogFn& log) {
   const std::uintptr_t setup = find(kSigSetupCamera), matrix = find(kSigMatrixTop);
   if (log) log(std::string("camera signatures: setupCamera=") + (setup ? "found" : "missing") + " matrixTop=" + (matrix ? "found" : "missing"));
   if (!setup || !matrix) return false;
-  std::size_t pointA = 0;
-  if (!detectPointA(setup, pointA)) { if (log) log("camera layout not recognised - position API disabled"); return false; }
+  std::size_t pointA = 0, ownerOff = 0;
+  if (!detectPointA(setup, pointA, ownerOff)) { if (log) log("camera layout not recognised - position API disabled"); return false; }
   gPointA = pointA;
+  gOwnerOff = ownerOff;
   gMatrixTop = reinterpret_cast<MatrixTopFn>(matrix);
   const int rc = pl::memory::hook(reinterpret_cast<void*>(setup), reinterpret_cast<void*>(&detour), reinterpret_cast<void**>(&gOrig), pl::memory::HookPriority::Normal);
   if (rc != 0 || !gOrig) { if (log) log("camera hook failed, status " + std::to_string(rc)); return false; }
   gInstalled = true;
-  if (log) log("camera tap installed, pointA offset " + std::to_string(gPointA));
+  if (log) log("camera tap installed, pointA offset " + std::to_string(gPointA) + ", owner offset " + std::to_string(gOwnerOff));
   return true;
 #endif
 }

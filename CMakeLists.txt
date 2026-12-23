@@ -23,6 +23,8 @@ set(MOD_SOURCES
  JavaBridge.cpp
  Actuator.cpp
  CameraTap.cpp
+ BlockActions.cpp
+ BlockApi.cpp
  ScriptEngine.cpp
 )
 

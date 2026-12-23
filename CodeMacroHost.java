@@ -37,6 +37,8 @@ public final class CodeMacroHost {
 
   static native void nativeStop();
 
+  static native void nativePause(boolean on);
+
   static native void nativeLog(String line);
 
   static native void nativeInputBlock(boolean on);
@@ -760,6 +762,15 @@ public final class CodeMacroHost {
         nativeStop();
       } catch (Throwable t) {
         log("stop failed", t);
+      }
+    }
+
+    @Override
+    public void onPause(boolean pause) {
+      try {
+        nativePause(pause);
+      } catch (Throwable t) {
+        log("pause failed", t);
       }
     }
 

@@ -19,6 +19,7 @@ public:
   bool install(const LogFn& log);
   bool installed() const;
   CameraView snapshot() const;
+  std::uintptr_t clientInstance() const;
   void feedMatrix(const float* m, const float* pos, double nowMs);
 };
 

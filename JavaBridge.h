@@ -9,6 +9,7 @@ namespace cm {
 struct JavaCallbacks {
  std::function<void(const std::string& name, const std::string& code)> run;
  std::function<void()> stop;
+ std::function<void(bool)> pause;
  std::function<void(const std::string& line)> log;
  std::function<void(bool on)> inputBlock;
  std::function<void(int w, int h)> screenSize;
