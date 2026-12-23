@@ -279,7 +279,6 @@ void CodeMacroMod::startJava() {
  if (!mEngine.start(name, code)) { jb.toast("Could not start the macro, the previous one is still stopping"); jb.setStatus("Idle", false); }
  };
  cbs.stop = [this] { mEngine.stop(); };
-  cbs.pause = [this](bool on) { mEngine.pause(on); };
  cbs.log = [this](const std::string& s) { log(s); };
  cbs.inputBlock = [this](bool on) { mActuator.setBlock(on); };
  cbs.screenSize = [this](int w, int h) { mActuator.setScreen(w, h); };
