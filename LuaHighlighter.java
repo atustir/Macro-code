@@ -26,7 +26,9 @@ public final class LuaHighlighter {
             "forward", "back", "left", "right", "jump", "sneak", "sprint", "stopMoving", "releaseAll",
             "key", "tap", "attack", "use", "click", "selectSlot", "inventory", "drop", "look", "turnTo",
             "lookAt", "getPos", "getYaw", "getPitch", "walk", "walkTo", "wait", "waitTicks", "now",
-            "isRunning", "stop", "log", "print"));
+            "isRunning", "stop", "log", "print",
+            "breakBlock", "placeBlock", "placeAgainst", "interactBlock", "blockInReach", "isSolid",
+            "setBlockMode", "blockReady", "getBlockPos"));
 
     public static final class Span {
         public final int start;
