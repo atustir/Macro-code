@@ -82,13 +82,12 @@ bool inReach(const float* eye, int x, int y, int z, std::string& why) {
 }
 
 BlockOutcome runJob(lua_State* L, const BlockRequest& req) {
-  using clock = std::chrono::steady_clock;
   ScriptEngine* e = eng(L);
   BlockActions& acts = BlockActions::get();
   BlockOutcome out;
   std::string why;
-  const auto t0 = clock::now();
-  auto elapsedMs = [&] { return std::chrono::duration<double, std::milli>(clock::now() - t0).count(); };
+  const double t0 = e->activeMs();
+  auto elapsedMs = [&] { return e->activeMs() - t0; };
   std::uint64_t id = 0;
   for (;;) {
     id = acts.submit(req, why);
@@ -100,14 +99,21 @@ BlockOutcome runJob(lua_State* L, const BlockRequest& req) {
     if (!e->sleepMs(4)) luaL_error(L, "%s", kStop);
   }
   const double limit = (req.op == BlockOp::Break ? req.timeoutMs : 1500) + 1000;
-  const auto t1 = clock::now();
+  const double t1 = e->activeMs();
   for (;;) {
     if (acts.poll(id, out)) return out;
+    // A break would keep running in the game while paused: drop it and start it over on resume.
+    if (req.op == BlockOp::Break && e->pauseRequested()) {
+      acts.cancel(id);
+      e->pausePoint();
+      check(L);
+      return runJob(L, req);
+    }
     if (!e->sleepMs(4)) {
       acts.cancel(id);
       luaL_error(L, "%s", kStop);
     }
-    if (std::chrono::duration<double, std::milli>(clock::now() - t1).count() > limit) {
+    if (e->activeMs() - t1 > limit) {
       acts.cancel(id);
       out.ok = false;
       out.reason = "the game did not process the request (is it in the foreground and in a world?)";
