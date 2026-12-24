@@ -31,6 +31,8 @@ public:
  void setGridStyle(int argb, int spacing, int alphaPct);
  void setLogo(bool on, const std::string& iconPath);
  void mark(float x, float y);
+ // text == nullptr presses the textbox action (send). False means no soft-keyboard textbox took it.
+ bool softInput(const std::string* text);
  void shutdown();
 };
 

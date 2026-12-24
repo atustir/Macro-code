@@ -418,6 +418,7 @@ bool CodeMacroMod::load() {
  hooks.toast = [](const std::string& message) { JavaBridge::get().toast(message); };
  hooks.mark = [](float x, float y) { JavaBridge::get().mark(x, y); };
  hooks.chatKey = [this] { return chatKey(); };
+ hooks.softInput = [](const std::string* text) { return JavaBridge::get().softInput(text); };
  mEngine.setHooks(hooks);
 
  installInputHook();

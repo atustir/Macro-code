@@ -329,6 +329,22 @@ bool JavaBridge::init(JavaVM* vm, const std::string& modDir, const std::string& 
  return true;
 }
 
+bool JavaBridge::softInput(const std::string* text) {
+ bool ok = false;
+ withHost("softInput", [&](JNIEnv* env, jclass c) {
+  if (text) {
+   jmethodID m = env->GetStaticMethodID(c, "imeType", "(Ljava/lang/String;)Z");
+   if (!m) return;
+   jstring s = env->NewStringUTF(text->c_str());
+   ok = env->CallStaticBooleanMethod(c, m, s);
+   env->DeleteLocalRef(s);
+  } else if (jmethodID m = env->GetStaticMethodID(c, "imeSend", "()Z")) {
+   ok = env->CallStaticBooleanMethod(c, m);
+  }
+ });
+ return ok;
+}
+
 void JavaBridge::toggle() {
  withHost("toggle", [](JNIEnv* env, jclass c) {
  if (jmethodID m = env->GetStaticMethodID(c, "toggle", "()V")) env->CallStaticVoidMethod(c, m);

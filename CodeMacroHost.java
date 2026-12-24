@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,7 +19,11 @@ import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
@@ -31,6 +36,9 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class CodeMacroHost {
   static native void nativeRun(String name, String code);
@@ -647,6 +655,76 @@ public final class CodeMacroHost {
     } catch (Throwable t) {
       log("pointer capture restore failed", t);
     }
+  }
+
+  // The game uses Android text input (GameTextInput), so key events do not reach a soft-keyboard textbox.
+  public static boolean imeType(String text) {
+    return ime(text);
+  }
+
+  public static boolean imeSend() {
+    return ime(null);
+  }
+
+  private static boolean ime(final String text) {
+    final boolean[] done = {false};
+    final AtomicBoolean claimed = new AtomicBoolean();
+    final CountDownLatch latch = new CountDownLatch(1);
+    MAIN.post(new Runnable() {
+      @Override
+      public void run() {
+        try {
+          if (claimed.compareAndSet(false, true)) done[0] = imeNow(text);
+        } catch (Throwable t) {
+          log("chat input failed", t);
+        }
+        latch.countDown();
+      }
+    });
+    try {
+      if (!latch.await(1500, TimeUnit.MILLISECONDS) && !claimed.compareAndSet(false, true)) latch.await();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+    return done[0];
+  }
+
+  private static boolean imeNow(String text) {
+    Activity a = findActivity();
+    if (a == null || Build.VERSION.SDK_INT < 30) return false;
+    View root = a.getWindow().getDecorView();
+    View focus = root.findFocus();
+    WindowInsets insets = root.getRootWindowInsets();
+    boolean keyboard = insets != null && insets.isVisible(WindowInsets.Type.ime());
+    if (focus == null || !keyboard) {
+      log("chat input: key events (keyboard shown=" + keyboard + ", focus=" + (focus == null ? "none" : focus.getClass().getName()) + ")");
+      return false;
+    }
+    for (Object v = focus; v instanceof View; v = ((View) v).getParent()) {
+      if (v == ui) return false;
+    }
+    log("chat input: " + (text == null ? "send" : "text") + " via " + focus.getClass().getName());
+    if (focus instanceof EditText) {
+      EditText box = (EditText) focus;
+      if (text != null) {
+        int from = Math.max(0, Math.min(box.getSelectionStart(), box.getSelectionEnd()));
+        int to = Math.max(from, Math.max(box.getSelectionStart(), box.getSelectionEnd()));
+        box.getText().replace(from, to, text);
+      } else {
+        box.onEditorAction(editorAction(box.getImeOptions()));
+      }
+      return true;
+    }
+    EditorInfo info = new EditorInfo();
+    InputConnection connection = focus.onCreateInputConnection(info);
+    if (connection == null) return false;
+    if (text != null) return connection.commitText(text, 1);
+    return connection.performEditorAction(editorAction(info.imeOptions));
+  }
+
+  private static int editorAction(int options) {
+    int action = options & EditorInfo.IME_MASK_ACTION;
+    return action == EditorInfo.IME_ACTION_UNSPECIFIED || action == EditorInfo.IME_ACTION_NONE ? EditorInfo.IME_ACTION_DONE : action;
   }
 
   private static void showNow() {

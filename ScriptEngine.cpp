@@ -54,10 +54,10 @@ function setChatKey(k) chatKeyName = k end
 function chat(msg, openDelay, afterDelay)
   msg = tostring(msg)
   tap(chatKeyName or _chatKey())
-  wait(openDelay or 350)
+  wait(openDelay or 600)
   typeText(msg)
   wait(60)
-  tap("enter")
+  if not _softSend() then tap("enter") end
   wait(afterDelay or 150)
 end
 function command(cmd)
@@ -426,6 +426,15 @@ struct ScriptApi {
     const char* s = luaL_checklstring(L, 1, &len);
     if (len > 2000) return luaL_error(L, "typeText: text is too long (2000 characters at most)");
     ScriptEngine* e = eng(L);
+    if (e->mHooks.softInput) {
+      std::string plain;
+      for (size_t i = 0; i < len; ++i)
+        if (s[i] >= 32 && s[i] < 127) plain.push_back(s[i]);
+      if (!plain.empty() && e->mHooks.softInput(&plain)) {
+        check(L);
+        return 0;
+      }
+    }
     int skipped = 0, typed = 0;
     for (size_t i = 0; i < len; ++i) {
       const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -443,6 +452,11 @@ struct ScriptApi {
     if (e->actuator().pendingText() > 0 && !e->stopRequested()) e->log("typeText: the game did not consume all typed keys in time");
     check(L);
     return 0;
+  }
+  static int l_softSend(lua_State* L) {
+    ScriptEngine* e = eng(L);
+    lua_pushboolean(L, e->mHooks.softInput && e->mHooks.softInput(nullptr));
+    return 1;
   }
   static int l_chatKey(lua_State* L) {
     ScriptEngine* e = eng(L);
@@ -469,7 +483,7 @@ struct ScriptApi {
         {"isRunning", l_isRunning}, {"stop", l_stop}, {"print", l_print}, {"log", l_print},
         {"clickAt", l_clickAt}, {"holdAt", l_holdAt}, {"pressAt", l_pressAt}, {"moveTo", l_moveTo},
         {"releasePointer", l_releasePointer}, {"setPointer", l_setPointer}, {"screenSize", l_screenSize},
-        {"typeText", l_typeText}, {"_chatKey", l_chatKey}, {nullptr, nullptr}};
+        {"typeText", l_typeText}, {"_chatKey", l_chatKey}, {"_softSend", l_softSend}, {nullptr, nullptr}};
     lua_pushglobaltable(L);
     luaL_setfuncs(L, fns, 0);
     lua_pop(L, 1);

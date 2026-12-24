@@ -20,6 +20,7 @@ public:
     std::function<void(const std::string& message)> toast;
     std::function<void(float x, float y)> mark;
     std::function<std::string()> chatKey;
+    std::function<bool(const std::string* text)> softInput;
   };
 
   ScriptEngine(Actuator& actuator, std::function<CameraView()> camera, Actuator::LogFn log);
