@@ -50,6 +50,3 @@ turnTo(90, 0)
 
 ## Files
 `CodeMacroMod.*` mod lifecycle, menu, hooks. `Actuator.*` key/mouse injection into the game input queue. `ScriptEngine.*` Lua engine and API. `CameraTap.*` camera position/rotation reader. `JavaBridge.*` loads `classes.dex` and talks to Java. `CodeMacroHost.java` finds the game window and shows the editor. `CodeMacroUI.java` / `LuaHighlighter.java` the editor UI. `ScriptStore.java` saves scripts (`<mod data>/scripts/*.lua`) and the draft.
-
-## Not done yet
-Detecting mobs, blocks, health, containers and inventory contents is not implemented (the API above is movement, camera and input only). Not verified on a device (tested only on the Linux host with a simulated game): chat typing (needs the normal keyboard mode, not the on-screen keyboard), pixel clicks, the input lock, the grid colour setting format, and how fast the game accepts large look jumps. If the camera does not reach the target in one go, the call corrects itself up to 8 times. Send `Download/CodeMacro_diagnostic.txt` after the first test.
