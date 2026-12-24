@@ -425,6 +425,9 @@ bool CodeMacroMod::load() {
  const bool cam = CameraTap::get().install([this](const std::string& s) { log(s); });
  log(std::string("camera tap ") + (cam ? "installed" : "NOT installed - getPos/getYaw/turnTo/lookAt need it"));
  }
+ BlockActions::get().installHook = [](std::uintptr_t target, void* detour, void** original) {
+  return pl::memory::hook(reinterpret_cast<void*>(target), detour, reinterpret_cast<void**>(original), pl::memory::HookPriority::Normal) == 0;
+ };
  BlockActions::get().initDefault([this](const std::string& s) { log(s); });
  startJava();
  return true;

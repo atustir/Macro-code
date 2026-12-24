@@ -32,6 +32,39 @@ using StopBuildFn = void (*)(std::uintptr_t);
 
 std::uintptr_t untag(std::uintptr_t p) { return p & kTagMask; }
 
+using ScopeCtorFn = void (*)(void*, const std::uintptr_t*);
+using ScopeDtorFn = void (*)(void*);
+ScopeCtorFn gScopeCtor = nullptr;
+thread_local std::uintptr_t tItems[2] = {0, 0};
+
+// libc++ control block: +8 shared owners (-1 = expired), +0x10 weak owners.
+bool itemsAlive(const std::uintptr_t* pair) { return pair[1] && *reinterpret_cast<const long*>(pair[1] + 8) != -1; }
+
+void scopeDetour(void* guard, const std::uintptr_t* pair) {
+  const std::uintptr_t seen[2] = {pair[0], pair[1]};
+  gScopeCtor(guard, pair);
+  if (seen[1] != tItems[1] && itemsAlive(seen)) {
+    // Never released on purpose: it only keeps the control block of a dead world allocated.
+    __atomic_fetch_add(reinterpret_cast<long*>(seen[1] + 0x10), 1L, __ATOMIC_RELAXED);
+    tItems[0] = seen[0];
+    tItems[1] = seen[1];
+  }
+}
+
+struct ItemScope {
+  std::uintptr_t guard[3] = {0, 0, 0};
+  ScopeDtorFn dtor = nullptr;
+  bool open(std::uintptr_t dtorAddress) {
+    if (!gScopeCtor || !itemsAlive(tItems)) return false;
+    gScopeCtor(guard, tItems);
+    dtor = reinterpret_cast<ScopeDtorFn>(dtorAddress);
+    return true;
+  }
+  ~ItemScope() {
+    if (dtor) dtor(guard);
+  }
+};
+
 bool syscallRead(std::uintptr_t address, void* out, std::size_t size) {
   if (!address) return false;
   struct iovec local { out, size };
@@ -90,11 +123,13 @@ BlockLayout defaultBlockLayout() {
   l.fnLocalPlayer = 0x90b9794;
   l.fnRegion = 0xf55faa8;
   l.fnSolid = 0xfca1bf8;
+  l.fnScopeCtor = 0xfccbf70;
+  l.fnScopeDtor = 0xfccc2d8;
   const BlockSlot normal[6] = {{0x10, 0xf99c8ec}, {0x20, 0xf99d210}, {0x28, 0xf99db04}, {0x30, 0xf99db40}, {0x38, 0xf99db54}, {0x48, 0xf99e5dc}};
   const BlockSlot trial[6] = {{0x10, 0xf9a0b34}, {0x20, 0xf99d210}, {0x28, 0xf99db04}, {0x30, 0xf9a0cdc}, {0x38, 0xf9a0d20}, {0x48, 0xf99e5dc}};
   std::memcpy(l.normalSlots, normal, sizeof(normal));
   std::memcpy(l.trialSlots, trial, sizeof(trial));
-  const BlockFingerprint prints[9] = {
+  const BlockFingerprint prints[11] = {
       {0xf99c8ec, 8, {0xd10183ff, 0xa9017bfd, 0xf90013f9, 0xa9035ff8, 0xa90457f6, 0xa9054ff4, 0x910043fd, 0xd53bd059}},
       {0xf99d210, 8, {0xd10383ff, 0x6d0723e9, 0xa9087bfd, 0xa9096ffc, 0xa90a67fa, 0xa90b5ff8, 0xa90c57f6, 0xa90d4ff4}},
       {0xf99db04, 8, {0xa9be7bfd, 0xf9000bf3, 0x910003fd, 0xaa0003f3, 0xf9406000, 0xbd402660, 0xf9400008, 0xf9402508}},
@@ -103,9 +138,11 @@ BlockLayout defaultBlockLayout() {
       {0xf99e5dc, 8, {0xa9be7bfd, 0xf9000bf3, 0x910003fd, 0x39410408, 0xaa0003f3, 0x340000c8, 0xf9406260, 0x91012261}},
       {0xf55faa8, 8, {0xa9be7bfd, 0xa9014ff4, 0x910003fd, 0xaa0003f3, 0xf940f400, 0x95095261, 0xf940f273, 0xaa0003f4}},
       {0xfca1bf8, 6, {0xf9400009, 0xb9400823, 0x29400828, 0xf940e124, 0x2a0803e1, 0xd61f0080}},
-      {0x90b9794, 8, {0xd10143ff, 0xa9037bfd, 0xa9044ff4, 0x9100c3fd, 0xd53bd054, 0xaa0003f3, 0x910023e0, 0xf9401688}}};
+      {0x90b9794, 8, {0xd10143ff, 0xa9037bfd, 0xa9044ff4, 0x9100c3fd, 0xd53bd054, 0xaa0003f3, 0x910023e0, 0xf9401688}},
+      {0xfccbf70, 8, {0xa9bc7bfd, 0xf9000bf7, 0xa90257f6, 0xa9034ff4, 0x910003fd, 0x39400008, 0x360000c8, 0xa9434ff4}},
+      {0xfccc2d8, 8, {0xa9be7bfd, 0xf9000bf3, 0x910003fd, 0xaa0003f3, 0x94000009, 0xf9400a60, 0xb4000080, 0xf9400bf3}}};
   std::memcpy(l.prints, prints, sizeof(prints));
-  l.printCount = 9;
+  l.printCount = 11;
   l.scanLimit = 0x4000;
   return l;
 }
@@ -227,6 +264,7 @@ bool BlockActions::init(std::uintptr_t base, const BlockLayout& layout, Reader r
   }
   std::uintptr_t v = 0;
   if (!read(base + mL.vtClient + mL.clientLocalPlayerSlot, &v, sizeof(v)) || untag(v) != base + mL.fnLocalPlayer) return fail("ClientInstance vtable slot does not match");
+  if (!installHook || !installHook(base + mL.fnScopeCtor, reinterpret_cast<void*>(&scopeDetour), reinterpret_cast<void**>(&gScopeCtor))) return fail("could not hook the item registry scope");
   mWhy = "ready";
   mReady = true;
   if (mLog) mLog("block actions ready");
@@ -409,6 +447,14 @@ void BlockActions::onFrame() {
     }
     const bool solid = reinterpret_cast<SolidFn>(mBase + mL.fnSolid)(region, j.req.pos);
     finish(true, "", solid);
+    return;
+  }
+
+  ItemScope items;
+  if (!items.open(mBase + mL.fnScopeDtor)) {
+    why = "the item registry has not been seen yet (stay in the world a moment, then run again)";
+    note("cannot run: " + why);
+    finish(false, why);
     return;
   }
 

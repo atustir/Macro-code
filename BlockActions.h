@@ -26,9 +26,10 @@ struct BlockLayout {
   std::uintptr_t vtNormal, vtTrial, vtClient;
   std::size_t clientLocalPlayerSlot;
   std::uintptr_t fnLocalPlayer, fnRegion, fnSolid;
+  std::uintptr_t fnScopeCtor, fnScopeDtor;
   BlockSlot normalSlots[6];
   BlockSlot trialSlots[6];
-  BlockFingerprint prints[9];
+  BlockFingerprint prints[11];
   int printCount;
   std::size_t scanLimit;
 };
@@ -70,6 +71,8 @@ public:
   bool available() const { return mReady.load(); }
   std::string status() const;
 
+  // The game's item registry is thread_local and only set inside a scope, so the scope constructor is hooked to learn it.
+  std::function<bool(std::uintptr_t target, void* detour, void** original)> installHook;
   std::function<std::uintptr_t()> clientInstance;
   std::function<bool(float*)> eyePosition;
   std::function<double()> nowMs;
